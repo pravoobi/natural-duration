@@ -15,6 +15,32 @@ describe("parseDuration", () => {
     expect(r.minutes).toBe(45);
   });
 
+  it.each(["500ms", "1000 ms"])("does not read %s as minutes", (input) => {
+    expect(parseDuration(input)).toEqual({ ms: 0 });
+    expect(() => parseDuration(input, { strict: true })).toThrow("Could not parse");
+  });
+
+  it.each([
+    ["12h30m", { hours: 12, minutes: 30, ms: 45_000_000 }],
+    [".5 hours", { hours: 0.5, ms: 1_800_000 }],
+    ["1 1/2 hours", { hours: 1.5, ms: 5_400_000 }],
+    ["1mo2m3s", { months: 1, minutes: 2, seconds: 3, ms: 2_592_123_000 }],
+  ] as const)("parses the entire duration %s", (input, expected) => {
+    expect(parseDuration(input)).toEqual(expected);
+    expect(parseDuration(input, { strict: true })).toEqual(expected);
+  });
+
+  it("rejects partial matches in strict mode", () => {
+    for (const input of ["1s 500ms", "bad 1h", "1h and", "1h and2m", "1/0 hour"]) {
+      expect(() => parseDuration(input, { strict: true })).toThrow("Could not parse");
+    }
+  });
+
+  it("accepts commas and conjunctions in strict mode", () => {
+    expect(parseDuration("1 hour, 2 minutes and 3 seconds", { strict: true }))
+      .toEqual({ hours: 1, minutes: 2, seconds: 3, ms: 3_723_000 });
+  });
+
   it("parses single unit", () => {
     const r = parseDuration("3 days");
     expect(r.days).toBe(3);

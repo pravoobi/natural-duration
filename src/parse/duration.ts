@@ -6,11 +6,6 @@ const MAX_INPUT_LENGTH = 1000;
 
 type UnitKey = keyof Omit<DurationObject, "ms">;
 
-interface UnitEntry {
-  key: UnitKey;
-  pattern: string;
-}
-
 function buildParser(locale: ReturnType<typeof getLocale>) {
   const unitMap: Array<[UnitKey, string[]]> = [
     ["years", locale.units.year],
@@ -22,73 +17,38 @@ function buildParser(locale: ReturnType<typeof getLocale>) {
     ["seconds", locale.units.second],
   ];
 
-  const unitPatterns: UnitEntry[] = unitMap.map(([key, words]) => ({
-    key,
-    pattern: buildUnitPattern(words),
-  }));
+  // Locale aliases already include plurals. Adding an optional "s" turns "ms" into minutes.
+  const units = new Map<string, UnitKey>();
+  for (const [key, words] of unitMap) {
+    for (const word of words) units.set(word.toLowerCase(), key);
+  }
+  const unitAlts = buildUnitPattern([...units.keys()]);
+  const number = String.raw`(?:\d*\.\d+|(?:\d+\s+)?\d+/\d+|\d+)`;
+  const amounts = [
+    String.raw`(?<number>${number})(?<andHalf>\s+and\s+a\s+half(?=\s))?\s*`,
+    String.raw`\b(?<half>half\s+)?an?\s+`,
+    String.raw`\bone\s+`,
+  ];
 
-  const numPattern = `(?:\\d+\\.\\d+|\\d+\\/\\d+|\\d+)`;
-  const unitAlts = unitPatterns.map((u) => u.pattern).join("|");
-
-  // "2 and a half hours" — must come before fullPattern to consume the span first
-  const andHalfPattern = new RegExp(
-    `(${numPattern})\\s+and\\s+a\\s+half\\s+(${unitAlts})s?(?=\\s|$|,)`,
+  // A following number can start another term without a space, as in "12h30m".
+  const terms = new RegExp(
+    String.raw`(?:${amounts.join("|")})(?<unit>${unitAlts})(?=\s|$|,|\d|\.\d)`,
     "gi"
   );
-
-  // "half an hour", "half a day"
-  const halfPattern = new RegExp(
-    `\\bhalf\\s+an?\\s+(${unitAlts})s?(?=\\s|$|,)`,
-    "gi"
+  const andWords = buildUnitPattern(locale.specials.andWord);
+  const separator = new RegExp(
+    String.raw`^(?:\s+|\s*,\s*)(?:(?:${andWords})\s+)?$`,
+    "i"
   );
-
-  // "a day", "an hour", "one week"
-  const aPattern = new RegExp(
-    `\\b(?:a(?:n)?|one)\\s+(${unitAlts})s?(?=\\s|$|,)`,
-    "gi"
-  );
-
-  // "2 hours", "90 seconds", "1.5 days" — no optional "and a half" group here
-  const fullPattern = new RegExp(
-    `(${numPattern})\\s*(${unitAlts})s?(?=\\s|$|,)`,
-    "gi"
-  );
-
-  // bare unit name only, e.g. "hour" → 1 hour (used by recurring "each hour")
-  const barePattern = new RegExp(`^(${unitAlts})s?$`, "i");
-
-  return { unitPatterns, andHalfPattern, halfPattern, aPattern, fullPattern, barePattern };
+  return { units, terms, separator };
 }
 
 function parseNumber(raw: string): number {
-  if (raw.includes("/")) {
-    const [num, den] = raw.split("/");
-    return parseFloat(num!) / parseFloat(den!);
-  }
-  return parseFloat(raw);
-}
-
-function resolveUnit(matched: string, unitPatterns: UnitEntry[]): UnitKey | null {
-  for (const { key, pattern } of unitPatterns) {
-    if (new RegExp(`^(?:${pattern})s?$`, "i").test(matched)) return key;
-  }
-  return null;
-}
-
-function applyValue(acc: Partial<Record<UnitKey, number>>, key: UnitKey, value: number) {
-  acc[key] = (acc[key] ?? 0) + value;
-}
-
-// Replace matched text with spaces so later patterns can't re-match the same span.
-function consumeMatches(
-  text: string,
-  pattern: RegExp,
-  handler: (groups: string[]) => void
-): string {
-  return text.replace(pattern, (full, ...groups) => {
-    handler(groups as string[]);
-    return " ".repeat(full.length);
-  });
+  if (!raw.includes("/")) return Number(raw);
+  const [first, second] = raw.split(" ");
+  const [num, den] = (second ?? first!).split("/");
+  const whole = second ? Number(first) : 0;
+  return whole + Number(num) / Number(den);
 }
 
 export function parseDuration(
@@ -100,49 +60,30 @@ export function parseDuration(
   }
   const locale = getLocale(options.locale ?? "en");
   const raw = trimInput(input);
-  const { unitPatterns, andHalfPattern, halfPattern, aPattern, fullPattern, barePattern } =
-    buildParser(locale);
+  const { units, terms, separator } = buildParser(locale);
+  const bareUnit = units.get(raw);
+  if (bareUnit) return normalize({ [bareUnit]: 1 });
 
   const acc: Partial<Record<UnitKey, number>> = {};
-  let matched = false;
+  let end = 0;
+  for (const match of raw.matchAll(terms)) {
+    const { number, andHalf, half, unit } = match.groups!;
+    const key = units.get(unit!);
+    let value = half ? 0.5 : 1;
+    if (number) value = parseNumber(number) + (andHalf ? 0.5 : 0);
+    if (!key || !Number.isFinite(value)) continue;
 
-  let text = raw;
-
-  // 1. "2 and a half hours"
-  text = consumeMatches(text, andHalfPattern, ([numStr, unitStr]) => {
-    const key = resolveUnit(unitStr!, unitPatterns);
-    if (key) { applyValue(acc, key, parseNumber(numStr!) + 0.5); matched = true; }
-  });
-
-  // 2. "half an hour"
-  text = consumeMatches(text, halfPattern, ([unitStr]) => {
-    const key = resolveUnit(unitStr!, unitPatterns);
-    if (key) { applyValue(acc, key, 0.5); matched = true; }
-  });
-
-  // 3. "a/an/one unit"
-  text = consumeMatches(text, aPattern, ([unitStr]) => {
-    const key = resolveUnit(unitStr!, unitPatterns);
-    if (key) { applyValue(acc, key, 1); matched = true; }
-  });
-
-  // 4. "N unit" — result not reassigned; text from step 3 already has earlier spans blanked
-  consumeMatches(text, fullPattern, ([numStr, unitStr]) => {
-    const key = resolveUnit(unitStr!, unitPatterns);
-    if (key) { applyValue(acc, key, parseNumber(numStr!)); matched = true; }
-  });
-
-  // 5. Bare unit with no number (e.g. "hour" → 1)
-  if (!matched) {
-    const trimmed = raw.trim();
-    const m = trimmed.match(barePattern);
-    if (m) {
-      const key = resolveUnit(m[1]!, unitPatterns);
-      if (key) { applyValue(acc, key, 1); matched = true; }
+    if (options.strict && match.index !== end) {
+      // Only allow separators between terms, never before the first term.
+      if (!end || !separator.test(raw.slice(end, match.index))) {
+        throw new Error(`Could not parse duration from: "${input}"`);
+      }
     }
+    acc[key] = (acc[key] ?? 0) + value;
+    end = match.index! + match[0].length;
   }
 
-  if (!matched && options.strict) {
+  if (options.strict && (!end || end !== raw.length)) {
     throw new Error(`Could not parse duration from: "${input}"`);
   }
 

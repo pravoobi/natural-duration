@@ -37,11 +37,14 @@ Parses a duration string into a structured object. Always includes `ms` (total m
 ```ts
 parseDuration('2 hours 30 minutes')   // { hours: 2, minutes: 30, ms: 9000000 }
 parseDuration('1h 45m')               // { hours: 1, minutes: 45, ms: 6300000 }
+parseDuration('12h30m')               // { hours: 12, minutes: 30, ms: 45000000 }
 parseDuration('3 days')               // { days: 3, ms: 259200000 }
 parseDuration('90 seconds')           // { seconds: 90, ms: 90000 }
 parseDuration('2.5 hours')            // { hours: 2.5, ms: 9000000 }
 parseDuration('1.5 days')             // { days: 1.5, ms: 129600000 }
 parseDuration('1/2 hour')             // { hours: 0.5, ms: 1800000 }
+parseDuration('.5 hours')             // { hours: 0.5, ms: 1800000 }
+parseDuration('1 1/2 hours')          // { hours: 1.5, ms: 5400000 }
 parseDuration('half an hour')         // { hours: 0.5, ms: 1800000 }
 parseDuration('2 and a half hours')   // { hours: 2.5, ms: 9000000 }
 parseDuration('a day')                // { days: 1, ms: 86400000 }
@@ -50,10 +53,14 @@ parseDuration('2 days 3 hours 15 minutes')
 // { days: 2, hours: 3, minutes: 15, ms: ... }
 ```
 
-In **loose mode** (default), unrecognised input returns `{ ms: 0 }`. In **strict mode**, it throws:
+The English locale accepts units from years down to seconds. For 500 milliseconds, use `0.5s`. The `ms` field reports the total in milliseconds.
+
+**Loose mode** (default) ignores unrecognised text and returns `{ ms: 0 }` if nothing matches. **Strict mode** requires the entire expression to parse:
 
 ```ts
 parseDuration('blah', { strict: true }) // throws Error
+parseDuration('500ms')                 // { ms: 0 }
+parseDuration('1s 500ms', { strict: true }) // throws Error
 ```
 
 ---
